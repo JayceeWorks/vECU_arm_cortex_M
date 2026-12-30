@@ -1,7 +1,7 @@
 #include <stdint.h>
 #include "uart.h"
 
-#ifdef HELLO_NEGATIVE_TEST
+#ifdef NEGATIVE_TEST
 #define MESSAGE "Deliberately wrong message\r\n"
 #else
 #define MESSAGE "Hello from Cortex-M4 Virtual Lab!\r\n"
