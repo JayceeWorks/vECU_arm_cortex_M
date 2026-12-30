@@ -5,7 +5,7 @@ endif()
 project(uart_hello C)
 
 # Test hook: prints a different message so the UART check can be proven to fail.
-option(HELLO_NEGATIVE_TEST "Print a deliberately wrong message" OFF)
+option(NEGATIVE_TEST "Print a deliberately wrong message" OFF)
 
 set(LINKER_SCRIPT "${CMAKE_SOURCE_DIR}/linker/cortexm4.ld")
 add_executable(firmware
@@ -17,7 +17,7 @@ set_target_properties(firmware PROPERTIES
   SUFFIX ".elf" C_STANDARD 11 C_EXTENSIONS ON LINK_DEPENDS "${LINKER_SCRIPT}")
 target_include_directories(firmware PRIVATE include)
 target_compile_options(firmware PRIVATE -Wall -Wextra -Werror)
-target_compile_definitions(firmware PRIVATE $<$<BOOL:${HELLO_NEGATIVE_TEST}>:HELLO_NEGATIVE_TEST>)
+target_compile_definitions(firmware PRIVATE $<$<BOOL:${NEGATIVE_TEST}>:NEGATIVE_TEST>)
 target_link_options(firmware PRIVATE
   "-T${LINKER_SCRIPT}" "-Wl,-Map=firmware.map" -Wl,--print-memory-usage)
 add_custom_command(TARGET firmware POST_BUILD

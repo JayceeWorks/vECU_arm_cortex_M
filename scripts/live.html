@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>CortexM AI Lab: live view</title>
+<style>
+  :root { --surface:#fff; --ink:#191919; --muted:#666; --grid:#e7e7e7; --line:#257de0; --fill:#e9f2fe }
+  @media (prefers-color-scheme: dark) {
+    :root { --surface:#191919; --ink:#efefef; --muted:#9c9c9c; --grid:#303030; --line:#338ced; --fill:#16304d }
+  }
+  body { margin:0 auto; max-width:980px; padding:24px; background:var(--surface); color:var(--ink);
+         font:15px/1.5 system-ui,"Segoe UI",sans-serif }
+  h1 { font-size:22px; margin:0 } p { margin:4px 0; color:var(--muted) }
+  .row { display:flex; gap:36px; align-items:center; margin:22px 0 10px; flex-wrap:wrap }
+  .stat b { display:block; font-size:26px; font-variant-numeric:tabular-nums } .stat { color:var(--muted) }
+  .stat b { color:var(--ink) }
+  #bulb { width:64px; height:64px; border-radius:50%; border:2px solid var(--line) }
+  #bulb.on { background:var(--line); box-shadow:0 0 28px var(--line) }
+  svg { width:100%; height:auto } svg text { fill:var(--ink); font-size:13px } svg .m { fill:var(--muted) }
+  pre { border:1px solid var(--grid); border-radius:6px; padding:10px 14px; min-height:1.5em; font-size:16px }
+  button { font:inherit; padding:6px 16px; border:1px solid var(--line); border-radius:6px;
+           background:var(--fill); color:var(--ink); cursor:pointer }
+  [hidden] { display:none !important }
+</style>
+<h1 id="title">Connecting…</h1>
+<p id="status" role="status">Waiting for Renode</p>
+
+<section id="led" hidden>
+  <div class="row">
+    <div id="bulb"></div>
+    <div class="stat"><b id="state">OFF</b>LED0 (PA5)</div>
+    <div class="stat"><b id="time">0.0 s</b>virtual time</div>
+    <div class="stat"><b id="ticks">0</b>SysTick interrupts</div>
+    <div class="stat"><b id="edges">0</b>LED changes</div>
+  </div>
+</section>
+<section id="uart" hidden>
+  <div class="row">
+    <button id="replay">Replay</button>
+    <div class="stat"><b id="utime">0.00 µs</b>virtual time</div>
+    <div class="stat"><b id="fn">–</b>CPU is running</div>
+  </div>
+  <p>UART0 output</p><pre id="out"></pre>
+</section>
+<svg id="plot" viewBox="0 0 940 170" role="img" aria-label="Timing diagram"></svg>
+<p id="note"></p>
+
+<script>
+const $ = id => document.getElementById(id);
+const L = 110, R = 925, events = [];
+let latest = null, received = 0, uartStart = null;
+const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const text = (x, y, s, a = 'middle', c = '') => `<text x="${x}" y="${y}" text-anchor="${a}" class="${c}">${esc(s)}</text>`;
+const grid = (x, bottom) => `<path d="M${x} 8V${bottom}" stroke="var(--grid)"/>`;
+
+const source = new EventSource('/events');
+source.onmessage = message => {
+  const first = !latest;
+  latest = JSON.parse(message.data);
+  received = performance.now();
+  events.push(...latest.events);
+  if (first) setup();
+  if (latest.done) source.close();
+};
+source.onerror = () => { source.close(); $('status').textContent = 'Connection lost. Run lab.py live again.'; };
+
+function setup() {
+  const isLed = latest.example === 'systick-led';
+  $(isLed ? 'led' : 'uart').hidden = false;
+  $('title').textContent = isLed ? 'SysTick LED: live from Renode' : 'UART Hello World: slow-motion replay';
+  $('note').textContent = isLed
+    ? "Times are Renode's virtual time, which runs at about real-time speed here."
+    : 'Recorded in Renode, then replayed 2,000,000 times slower: 1 µs takes 2 seconds. Real hardware at 115200 baud needs about 87 µs per byte.';
+  requestAnimationFrame(isLed ? drawLed : drawUart);
+}
+
+function drawLed() {
+  // Move smoothly between updates, but never run ahead of Renode by more than 0.1 s.
+  const ahead = latest.done ? 0 : Math.min(performance.now() - received, 100);
+  const now = latest.now / 1e6 + (latest.ticks ? ahead / 1e3 : 0);
+  const span = 5, start = Math.max(0, now - span), x = t => L + (t - start) / span * (R - L);
+  let level = 0, changes = 0, path = '', y = v => v ? 30 : 100;
+  for (const [us, , value] of events) {
+    const t = us / 1e6;
+    if (value === level) continue;
+    if (t >= start) path = (path || `M${L} ${y(level)}`) + `H${x(t)}V${y(value)}`;
+    level = value; changes++;
+  }
+  path = (path || `M${L} ${y(level)}`) + `H${x(now)}`;
+  let svg = text(L - 30, 70, 'LED0', 'end') + text(L - 10, 35, '1', 'end', 'm') + text(L - 10, 105, '0', 'end', 'm');
+  for (let t = Math.ceil(start * 2) / 2; t <= start + span + 1e-9; t += 0.5)
+    svg += grid(x(t), 120) + (t % 1 ? '' : text(x(t), 140, `${t} s`, 'middle', 'm'));
+  $('plot').innerHTML = svg + `<path d="${path}" fill="none" stroke="var(--line)" stroke-width="2"/>`
+    + `<circle cx="${x(now)}" cy="${y(level)}" r="5" fill="var(--line)"/>`;
+  $('bulb').className = level ? 'on' : '';
+  $('state').textContent = level ? 'ON' : 'OFF';
+  $('time').textContent = now.toFixed(1) + ' s';
+  $('ticks').textContent = latest.ticks.toLocaleString('en');
+  $('edges').textContent = changes;
+  $('status').textContent = latest.done ? 'Run finished' : latest.ticks ? 'Running' : 'Starting Renode…';
+  if (!latest.done) requestAnimationFrame(drawLed);
+}
+
+function drawUart() {
+  if (!latest.done) { $('status').textContent = 'Recording…'; return requestAnimationFrame(drawUart); }
+  const calls = events.filter(e => e[1] === 'call'), bytes = events.filter(e => e[1] === 'byte');
+  if (!calls.length) { $('status').textContent = 'No events were recorded'; return; }
+  uartStart ??= performance.now();
+  const sleep = calls[calls.length - 1][0], end = sleep + 0.4;
+  const now = Math.min((performance.now() - uartStart) / 2000, end), x = t => L + t / end * (R - L);
+  let svg = text(L - 12, 38, 'CPU', 'end') + text(L - 12, 98, 'UART0 data', 'end');
+  for (let t = 0; t <= end; t += 0.5) svg += grid(x(t), 120) + text(x(t), 140, `${t} µs`, 'middle', 'm');
+  const box = (from, to, y, label) => {
+    if (from > now) return '';
+    const width = Math.max(x(Math.min(to, now)) - x(from) - 2, 1), full = x(to) - x(from) - 2;
+    return `<rect x="${x(from)}" y="${y}" width="${width}" height="28" rx="3" fill="var(--fill)" stroke="var(--line)"/>`
+      + (full >= 5 * label.length && width >= full * 0.6 ? text(x(from) + full / 2, y + 19, label) : '');
+  };
+  const names = {Reset_Handler: 'Reset', wfi: 'sleep'}, chars = {13: 'CR', 10: 'LF', 32: '␣'};
+  let running = '–', output = '';
+  calls.forEach(([t, , name], i) => {
+    svg += box(t, calls[i + 1]?.[0] ?? end, 19, names[name] ?? name);
+    if (t <= now) running = names[name] ?? name;
+  });
+  bytes.forEach(([t, , value], i) => {
+    svg += box(t, bytes[i + 1]?.[0] ?? sleep, 79, chars[value] ?? String.fromCharCode(value));
+    if (t <= now) output += String.fromCharCode(value);
+  });
+  $('plot').innerHTML = svg + `<path d="M${x(now)} 8V120" stroke="var(--ink)" stroke-width="1.5"/>`;
+  $('utime').textContent = now.toFixed(2) + ' µs';
+  $('fn').textContent = running;
+  $('out').textContent = output;
+  $('status').textContent = now < end ? 'Replaying' : 'Replay finished';
+  if (now < end) requestAnimationFrame(drawUart);
+}
+$('replay').onclick = () => {
+  const finished = $('status').textContent === 'Replay finished';
+  uartStart = performance.now();
+  if (finished) requestAnimationFrame(drawUart);
+};
+</script>
+</html>

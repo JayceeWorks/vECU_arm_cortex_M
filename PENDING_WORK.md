@@ -10,26 +10,26 @@ follow section 14 of [CLAUDE.md](CLAUDE.md).
 
 | Milestone | Status |
 |---|---|
-| 1. Virtual board foundation | UART Hello World done; items below remain |
+| 1. Virtual board foundation | UART Hello World and SysTick LED done; items below remain |
 | 2. Project generator | Not started |
 | 3. AI backend | Not started |
-| 4. Emulator automation | Not started; `scripts/lab.py` covers one fixed example |
+| 4. Emulator automation | Not started; `scripts/lab.py` covers two fixed examples |
 | 5. VS Code extension | Not started |
 | 6. Debugging and validation | Not started |
 
 ## Next up
 
-- [ ] Put the project under git and make the first commit
-- [ ] Define the GPIOA register contract and confirm the Renode model
-      (candidate: `GPIOPort.STM32_GPIOPort`)
-- [ ] SysTick demo: periodic interrupt toggles a simulated LED, checked in Renode
+- [ ] UART0 receive and interrupt (IRQ 0) demo: command receiver
 
 ## 1. Virtual board foundation
 
 - [x] Board configuration, platform file and consistency check
 - [x] Startup code, linker script and CMake build
 - [x] UART Hello World verified in Renode, with a negative test
-- [ ] UART0 receive and interrupt (IRQ 0) demo: command receiver
+- [x] Project under git
+- [x] GPIOA register contract, using `GPIOPort.STM32_GPIOPort`
+- [x] SysTick demo toggles LED0 every 500 ms, verified in Renode, with a
+      negative test
 - [ ] Define the TIMER0 register contract and confirm the Renode model
       (candidate: `Timers.ARM_SP804_Timer`, not yet inspected)
 - [ ] Test floating-point instructions in a hard-float build

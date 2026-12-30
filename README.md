@@ -1,7 +1,8 @@
 # CortexM AI Lab
 
-Sprint 1: a product-defined Cortex-M4 virtual board that runs a UART Hello
-World in Renode. The AI backend and VS Code extension are not started yet.
+A product-defined Cortex-M4 virtual board running in Renode, with two verified
+demos: UART Hello World and a SysTick-driven LED. The AI backend and VS Code
+extension are not started yet.
 
 See [PENDING_WORK.md](PENDING_WORK.md) for what is left to do.
 
@@ -55,8 +56,10 @@ py -3 -m venv .venv
 A successful run includes these lines:
 
 ```text
-PASS: UART0 output is b'Hello from Cortex-M4 Virtual Lab!\r\n'
-PASS: the UART check rejected the wrong message
+PASS: uart-hello observed b'Hello from Cortex-M4 Virtual Lab!\r\n'
+PASS: uart-hello check rejected the wrong firmware
+PASS: systick-led observed {'states': [False, False, True, True, False, False, True, True, False], 'transitions': 4}
+PASS: systick-led check rejected the wrong firmware
 ```
 
 To run one step at a time:
@@ -65,11 +68,26 @@ To run one step at a time:
 |---|---|
 | `lab.py doctor` | Finds the tools and prints their versions |
 | `lab.py check-board` | Checks the board files against `board_config.yaml` |
-| `lab.py build` | Builds the firmware and checks the ELF |
-| `lab.py verify` | Runs the ELF in Renode and checks UART0 |
-| `lab.py negative-test` | Confirms that a wrong message is rejected |
+| `lab.py build` | Builds each example and checks its ELF |
+| `lab.py verify` | Runs each ELF in Renode and checks UART0 or LED0 |
+| `lab.py negative-test` | Confirms that deliberately wrong firmware is rejected |
+| `lab.py trace` | Records a run and redraws each example's `timing.svg` (not part of `all`) |
+| `lab.py live --example <name>` | Animates one example in the browser (see below) |
 
-Add `--float-abi hard` to `build` to use the FPU ABI.
+Add `--example uart-hello` or `--example systick-led` to run only one demo. Add
+`--float-abi hard` to use the FPU ABI; give it to both `build` and `verify`.
+
+### Optional: Watch a demo in the browser
+
+```powershell
+.venv\Scripts\python scripts\lab.py live --example systick-led
+.venv\Scripts\python scripts\lab.py live --example uart-hello
+```
+
+The LED demo animates live while the firmware runs, for 30 seconds unless you
+add `--seconds`. The UART demo finishes in about 4 µs, so the page replays the
+recorded run in slow motion instead. The page is served only to your own
+computer. Press Ctrl+C in the terminal to stop.
 
 ### Step 5: Run the unit tests
 
@@ -85,7 +103,14 @@ Build first (step 4), then:
 tools\renode-1.17.1\renode_1.17.1-portable\renode.exe --console --disable-gui -e 'include @board/vcm4-reference/run.resc; showAnalyzer uart0; start'
 ```
 
-The greeting appears in the console log. At the `(vcm4)` prompt, use `pause`,
+The greeting appears in the console log. For the LED demo, whose log shows a
+state change every 500 ms:
+
+```powershell
+tools\renode-1.17.1\renode_1.17.1-portable\renode.exe --console --disable-gui -e '$elf=@examples/systick-led/build/firmware.elf; include @board/vcm4-reference/run.resc; logLevel -1 gpioa.led0; start'
+```
+
+At the `(vcm4)` prompt, use `pause`,
 `start`, `machine Reset` (restarts the firmware) and `quit`.
 
 ## Troubleshooting
@@ -95,7 +120,7 @@ The greeting appears in the console log. At the `(vcm4)` prompt, use `pause`,
 | `... not found. Install it, add it to PATH or set ...` | Set the named variable to the full path of the executable |
 | `Renode 1.17.1 is required` | Repeat step 2, and clear `RENODE` if it points to another version |
 | `Board files disagree` | Update the listed file to match `board_config.yaml` |
-| `UART0 mismatch` | Read `uart0.log` and `renode.log` in `examples/uart-hello/build` |
+| `... mismatch` | Read `renode.log` in that example's `build` folder (and `uart0.log` for `uart-hello`) |
 | `No module named 'yaml'` | Repeat step 3 and use `.venv\Scripts\python`, not `python` |
 
 ## Layout
@@ -103,7 +128,8 @@ The greeting appears in the console log. At the `(vcm4)` prompt, use `pause`,
 | Path | Purpose |
 |---|---|
 | `board/vcm4-reference/` | Board definition and Renode files |
-| `examples/uart-hello/` | Firmware project |
+| [`examples/uart-hello/`](examples/uart-hello/README.md) | Demo 1: polled UART output |
+| [`examples/systick-led/`](examples/systick-led/README.md) | Demo 2: SysTick interrupt toggles LED0 |
 | `scripts/lab.py` | Build, run and check workflow |
-| `docs/virtual-board-spec.md` | Memory map, UART contract and limits |
+| `docs/virtual-board-spec.md` | Memory map, register contracts and limits |
 | `PENDING_WORK.md` | Remaining tasks by milestone |

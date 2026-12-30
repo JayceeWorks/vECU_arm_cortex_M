@@ -4,8 +4,8 @@
 - `platform.repl`: Renode hardware description.
 - `run.resc`: creates the machine and loads the ELF in `$elf`.
 
-After changing the YAML, update `platform.repl`, the linker script and
-`board.h` to match, then run `scripts/lab.py check-board`.
+After changing the YAML, update `platform.repl` and the linker script and
+`board.h` in every example to match, then run `scripts/lab.py check-board`.
 
 To run interactively, build first, then in the Renode monitor:
 

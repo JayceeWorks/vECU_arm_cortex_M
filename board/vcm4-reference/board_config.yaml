@@ -1,7 +1,7 @@
 # Single source of truth for the product-defined VCM4 virtual board.
 # This is a simulation target, not a model of any commercial MCU.
-# scripts/lab.py check-board verifies that platform.repl, the linker script
-# and board.h all agree with this file.
+# scripts/lab.py check-board verifies that platform.repl and every example's
+# linker script and board.h agree with this file.
 name: vcm4-reference
 cpu:
   type: cortex-m4
@@ -17,6 +17,12 @@ peripherals:
     size: 0x1000
     irq: 0
     model: UART.PL011
+  gpioa:
+    status: active
+    base: 0x40000000
+    size: 0x1000
+    model: GPIOPort.STM32_GPIOPort
   # Reserved: address space only. Not simulated, no register contract yet.
-  gpioa:  {status: reserved, base: 0x40000000, size: 0x1000}
   timer0: {status: reserved, base: 0x40002000, size: 0x1000}
+leds:
+  led0: {port: gpioa, pin: 5}   # Active high
