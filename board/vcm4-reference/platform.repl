@@ -1,0 +1,23 @@
+// VCM4 reference board. Values must match board_config.yaml
+// (checked by scripts/lab.py check-board).
+
+flash: Memory.MappedMemory @ sysbus 0x00000000
+    size: 0x00080000
+
+sram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x00020000
+
+// The NVIC model also provides SysTick and the system control block.
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    priorityMask: 0xF0
+    systickFrequency: 80000000
+    IRQ -> cpu@0
+
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m4"
+    nvic: nvic
+
+uart0: UART.PL011 @ sysbus 0x40001000
+    fifoSize: 16
+    frequency: 80000000
+    -> nvic@0

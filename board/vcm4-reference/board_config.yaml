@@ -1,0 +1,22 @@
+# Single source of truth for the product-defined VCM4 virtual board.
+# This is a simulation target, not a model of any commercial MCU.
+# scripts/lab.py check-board verifies that platform.repl, the linker script
+# and board.h all agree with this file.
+name: vcm4-reference
+cpu:
+  type: cortex-m4
+  clock_hz: 80000000
+  nvic_priority_bits: 4
+memory:
+  flash: {base: 0x00000000, size: 0x00080000}   # 512 KB
+  sram:  {base: 0x20000000, size: 0x00020000}   # 128 KB
+peripherals:
+  uart0:
+    status: active
+    base: 0x40001000
+    size: 0x1000
+    irq: 0
+    model: UART.PL011
+  # Reserved: address space only. Not simulated, no register contract yet.
+  gpioa:  {status: reserved, base: 0x40000000, size: 0x1000}
+  timer0: {status: reserved, base: 0x40002000, size: 0x1000}

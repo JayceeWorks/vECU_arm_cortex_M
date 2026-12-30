@@ -1,0 +1,13 @@
+:name: VCM4 reference board
+:description: Creates the board and loads $elf. The caller starts the simulation.
+
+$elf?=$ORIGIN/../../examples/uart-hello/build/firmware.elf
+
+mach create "vcm4"
+machine LoadPlatformDescription $ORIGIN/platform.repl
+
+macro reset
+"""
+    sysbus LoadELF $elf
+"""
+runMacro $reset
