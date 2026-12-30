@@ -21,7 +21,7 @@ from pathlib import Path
 
 import yaml
 
-from live import Recorder, serve
+from live import Recorder, Typist, serve
 from timing_svg import Panel, render
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -253,13 +253,16 @@ def renode_path(path):
     return "@" + Path(path).resolve().as_posix().replace(" ", "\\ ")
 
 
-def renode_args(build_dir, commands):
-    """Command line that loads the build's ELF on the board and runs monitor commands."""
+def renode_args(build_dir, commands, stay=False):
+    """Command line that loads the build's ELF on the board and runs monitor commands.
+
+    With stay, Renode then keeps reading monitor commands from stdin instead of quitting.
+    """
     elf = build_dir / "firmware.elf"
     if not elf.is_file():
         raise LabError(f"{elf} not found; run build first")
     script = "; ".join([f"$elf={renode_path(elf)}",
-                        f"include {renode_path(BOARD / 'run.resc')}", *commands, "quit"])
+                        f"include {renode_path(BOARD / 'run.resc')}", *commands, *([] if stay else ["quit"])])
     return [find_tool("renode"), "--console", "--disable-gui", "--plain", "-e", script]
 
 
@@ -319,6 +322,61 @@ def observe_led(build_dir):
     return {"states": [state for state, _ in samples], "transitions": transitions}
 
 
+COMMAND_READY = "Ready. Type help for commands.\r\n"
+BYTE_GAP = '"0.0001"'  # Seconds between typed bytes; 115200 baud needs 87 us.
+# (input, sent as one burst?, expected reply, expected LED0 state afterwards)
+COMMAND_STEPS = (
+    ("status\r", False, "LED0 is off\r\n", False),
+    ("led on\r", False, "OK\r\n", True),
+    ("status\r\n", False, "LED0 is on\r\n", True),  # CR LF counts as one line ending.
+    ("led off\n", False, "OK\r\n", False),
+    ("help\r", False, "Commands: led on, led off, status, help\r\n", False),
+    ("LED ON\r", False, "ERR unknown command\r\n", False),
+    ("led on" + "x" * 34 + "\r", False, "ERR line too long\r\n", False),
+    ("led on\r", True, "OK\r\n", True),
+    ("x" * 100, True, "ERR input lost\r\n", True),  # The driver buffers 63 bytes.
+    ("led off\r", False, "", True),  # Still the damaged line, so it must not run.
+    ("status\r", False, "LED0 is on\r\n", True),
+)
+
+
+def command_behaviour():
+    """Expected UART output, LED0 states and total receive interrupts after each step."""
+    interrupts, total = [], 0
+    for text, burst, _, _ in COMMAND_STEPS:
+        total += 1 if burst else len(text)
+        interrupts.append(total)
+    return {"output": (COMMAND_READY + "".join(step[2] for step in COMMAND_STEPS)).encode(),
+            "leds": [step[3] for step in COMMAND_STEPS], "interrupts": interrupts}
+
+
+def type_commands(text, burst=False):
+    """Monitor commands that send text to UART0, then let the firmware respond."""
+    commands = []
+    for byte in text.encode():
+        commands.append(f"uart0 WriteChar {byte:#x}")
+        if not burst:
+            commands.append(f"emulation RunFor {BYTE_GAP}")
+    return commands + ['emulation RunFor "0.001"']
+
+
+def observe_commands(build_dir):
+    """Type each step into UART0; record the replies, LED0 and receive interrupts."""
+    counter = read_symbols(build_dir / "firmware.elf")["g_rx_interrupts"]
+    log = build_dir / "uart0.log"
+    if log.exists():
+        log.unlink()  # A stale capture must never pass.
+    commands = [f"uart0 CreateFileBackend {renode_path(log)} true", 'emulation RunFor "0.001"']
+    for text, burst, _, _ in COMMAND_STEPS:
+        commands += [*type_commands(text, burst), 'echo "SAMPLE"', "gpioa.led0 State",
+                     f"sysbus ReadDoubleWord {counter:#x}"]
+    samples, _ = parse_led_log(simulate(build_dir, commands))
+    if len(samples) != len(COMMAND_STEPS):
+        raise LabError(f"Expected {len(COMMAND_STEPS)} samples, got {len(samples)}")
+    return {"output": log.read_bytes() if log.exists() else b"",
+            "leds": [led for led, _ in samples], "interrupts": [n for _, n in samples]}
+
+
 TRACE_NOTE = ("Recorded in Renode's virtual time, which assumes 100 million instructions per "
               "second. Not cycle-accurate.")
 
@@ -326,13 +384,16 @@ TRACE_NOTE = ("Recorded in Renode's virtual time, which assumes 100 million inst
 STAMP = "self.GetMachine().ElapsedVirtualTime.TimeElapsed.TotalMicroseconds"
 
 
+def watch_writes(tag, register):
+    """Print "tag time value" whenever the firmware writes a 32-bit address."""
+    return f"sysbus AddWatchpointHook {register:#x} 4 2 \"print '{tag} %s %s' % ({STAMP}, value)\""
+
+
 def hook_commands(functions, register):
     """Print "EV name time" on function entry and "WR time value" on register writes."""
     commands = [f"cpu AddHook {address:#x} \"print 'EV {name} %s' % {STAMP}\""
                 for name, address in functions.items()]
-    commands.append(f"sysbus AddWatchpointHook {register:#x} 4 2 "
-                    f"\"print 'WR %s %s' % ({STAMP}, value)\"")
-    return commands
+    return [*commands, watch_writes("WR", register)]
 
 
 def record(build_dir, functions, register, run_for, extra=()):
@@ -362,6 +423,11 @@ def hook_points(example, build_dir):
     symbols = read_symbols(build_dir / "firmware.elf")
     if example == "systick-led":
         return {"SysTick_Handler": symbols["SysTick_Handler"] & ~1}, 0x40000018  # BSRR
+    if example == "uart-command":
+        # A watchpoint's time stamp can lag until the next CPU hook, so also hook the
+        # functions that write the registers of interest.
+        names = ("UART0_IRQHandler", "gpio_write", "uart_write")
+        return {name: symbols[name] & ~1 for name in names}, 0x40001000  # UARTDR
     names = ("Reset_Handler", "main", "uart_init", "uart_write")
     functions = {name: symbols[name] & ~1 for name in names}
     functions["wfi"] = find_wfi(build_dir, symbols["main"])
@@ -417,7 +483,53 @@ def trace_led(build_dir):
          "a width here.", TRACE_NOTE], [overview, zoom])
 
 
-TRACERS = {"uart-hello": trace_uart, "systick-led": trace_led}
+def trace_commands(build_dir):
+    typed, reply = "led on\r", "OK\r\n"
+    # Watch BSRR as well as UARTDR. The LED pin starts low and is set by the command.
+    calls, writes, log = record(
+        build_dir, *hook_points("uart-command", build_dir), "0.0001",
+        [watch_writes("LED", 0x40000018), 'emulation RunFor "0.001"', *type_commands(typed)])
+    interrupts = calls["UART0_IRQHandler"]
+    sent = bytes(value for _, value in writes).decode()
+    pin = load_config()["leds"]["led0"]["pin"]
+    edges = [(float(t), int(v) >> pin & 1)
+             for t, v in re.findall(r"^LED ([\d.]+) (\d+)\s*$", log, re.M)]
+    if sent != COMMAND_READY + reply or len(interrupts) != len(typed) \
+            or [level for _, level in edges] != [0, 1]:
+        raise LabError(f"Trace saw {sent!r}, {len(interrupts)} interrupts, LED writes {edges}")
+    names = {"\r": "CR", "\n": "LF", " ": "\u2423"}
+    answers = writes[-len(reply):]
+    if not interrupts[-1] < edges[-1][0] < answers[0][0]:
+        raise LabError("Trace times are out of order: expected interrupt, LED, then reply")
+    overview = Panel("Typing \"led on\" and Enter: one interrupt per byte",
+                     900, 1700, 100, "\u00b5s")
+    overview.segments("UART0 in", [(t - 87, t, names.get(c, c))
+                                   for t, c in zip(interrupts, typed)])
+    overview.events("UART0 IRQ", interrupts)
+    overview.level("LED0 (PA5)", edges)
+    last = interrupts[-1]
+    zoom = Panel("Zoom on Enter: the command runs and the reply is sent",
+                 0, 2.5, 0.5, "\u00b5s")
+    zoom.events("UART0 IRQ", [0])
+    zoom.level("LED0 (PA5)", [(t - last, v) for t, v in edges])
+    ends = [t for t, _ in answers[1:]] + [answers[-1][0] + 0.3]
+    zoom.segments("UART0 out", [(t - last, e - last, names.get(chr(v), chr(v)))
+                                for (t, v), e in zip(answers, ends)])
+    if answers[-1][0] - last > 2.2:
+        raise LabError("The reply no longer fits the zoomed panel; widen it")
+    return render(
+        "UART command receiver: recorded execution",
+        f"Seven typed bytes cause seven interrupts. After Enter, LED0 turns on "
+        f"{edges[-1][0] - last:.2f} microseconds later and the firmware replies OK.",
+        ["\u2423 is a space. Renode delivers input instantly; the UART0 in boxes are drawn "
+         "87 \u00b5s wide to show a byte at 115200 baud.",
+         "The zoom counts from the last interrupt. Each output box starts when the CPU "
+         "writes that byte to UARTDR.", TRACE_NOTE], [overview, zoom])
+
+
+TRACERS = {"uart-hello": trace_uart, "systick-led": trace_led, "uart-command": trace_commands}
+# Default live run time in seconds. The UART greeting is over in 5 us, so it has none.
+LIVE_SECONDS = {"uart-hello": None, "systick-led": 30, "uart-command": 300}
 
 
 def trace(example, float_abi):
@@ -431,6 +543,17 @@ def trace(example, float_abi):
 def live(example, float_abi, seconds, port, open_browser):
     build(example, float_abi)
     build_dir = build_path(example, float_abi)
+    recorder = Recorder(example, load_config()["leds"]["led0"]["pin"])
+    seconds = seconds or LIVE_SECONDS[example]
+    if example == "uart-command":
+        # Interactive: Renode free-runs while the page's input arrives through its stdin.
+        commands = [*hook_commands(*hook_points(example, build_dir)),
+                    watch_writes("LED", 0x40000018),
+                    "uart0 AddAfterReadDoubleWordHook 0 "  # Bytes the CPU reads from UARTDR.
+                    f"\"print 'RD %s %s' % ({STAMP}, value)\"", "start"]
+        serve(renode_args(build_dir, commands, stay=True), build_dir, recorder, port,
+              open_browser, Typist(recorder, seconds))
+        return
     # The UART demo sleeps after 5 us, so recording it needs only a moment.
     run_for = seconds if example == "systick-led" else 0.001
     functions, register = hook_points(example, build_dir)
@@ -443,8 +566,7 @@ def live(example, float_abi, seconds, port, open_browser):
             f"sysbus AddWatchpointHook {address:#x} 4 2 \"import System; value % 20 == 0 "
             f"and System.Console.Out.WriteLine('TK %s %s' % ({STAMP}, value))\"")
     commands.append(f'emulation RunFor "{run_for}"')
-    serve(renode_args(build_dir, commands), build_dir,
-          Recorder(example, load_config()["leds"]["led0"]["pin"]), port, open_browser)
+    serve(renode_args(build_dir, commands), build_dir, recorder, port, open_browser)
 
 
 # name: (observe, correct behaviour, exact behaviour of the NEGATIVE_TEST build)
@@ -452,6 +574,10 @@ EXAMPLES = {
     "uart-hello": (observe_uart, b"Hello from Cortex-M4 Virtual Lab!\r\n",
                    b"Deliberately wrong message\r\n"),
     "systick-led": (observe_led, led_behaviour(500), led_behaviour(300)),
+    # The wrong build never enables the receive interrupt, so it only prints the banner.
+    "uart-command": (observe_commands, command_behaviour(),
+                     {"output": COMMAND_READY.encode(), "leds": [False] * len(COMMAND_STEPS),
+                      "interrupts": [0] * len(COMMAND_STEPS)}),
 }
 
 
@@ -481,14 +607,14 @@ def main():
     parser.add_argument("command", choices=[*board_steps, *example_steps, "all", "trace", "live"])
     parser.add_argument("--example", choices=list(EXAMPLES), help="default: every example")
     parser.add_argument("--float-abi", choices=["soft", "softfp", "hard"], default="soft")
-    parser.add_argument("--seconds", type=int, default=30,
-                        help="live: how long to run the LED demo (default 30)")
+    parser.add_argument("--seconds", type=int,
+                        help="live: run time (default 30 for systick-led, 300 for uart-command)")
     parser.add_argument("--port", type=int, default=0, help="live: default picks a free port")
     parser.add_argument("--no-browser", action="store_true", help="live: only print the address")
     args = parser.parse_args()
     if args.command == "live" and not args.example:
         parser.error("live needs --example")
-    if not 1 <= args.seconds <= 3600:
+    if args.seconds is not None and not 1 <= args.seconds <= 3600:
         parser.error("--seconds must be between 1 and 3600")
     try:
         for name, step in board_steps.items():
