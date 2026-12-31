@@ -14,12 +14,16 @@
   .row { display:flex; gap:36px; align-items:center; margin:22px 0 10px; flex-wrap:wrap }
   .stat b { display:block; font-size:26px; font-variant-numeric:tabular-nums } .stat { color:var(--muted) }
   .stat b { color:var(--ink) }
-  #bulb { width:64px; height:64px; border-radius:50%; border:2px solid var(--line) }
-  #bulb.on { background:var(--line); box-shadow:0 0 28px var(--line) }
   svg { width:100%; height:auto } svg text { fill:var(--ink); font-size:13px } svg .m { fill:var(--muted) }
   pre { border:1px solid var(--grid); border-radius:6px; padding:10px 14px; min-height:1.5em; font-size:16px }
   button { font:inherit; padding:6px 16px; border:1px solid var(--line); border-radius:6px;
            background:var(--fill); color:var(--ink); cursor:pointer }
+  input { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px;
+          background:var(--surface); color:var(--ink); width:16em }
+  form { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0 } button:disabled { opacity:.5; cursor:default }
+  #term { height:11em; overflow:auto; margin:0 0 12px }
+  .bulb { width:64px; height:64px; border-radius:50%; border:2px solid var(--line) }
+  .bulb.on { background:var(--line); box-shadow:0 0 28px var(--line) }
   [hidden] { display:none !important }
 </style>
 <h1 id="title">Connecting…</h1>
@@ -27,7 +31,7 @@
 
 <section id="led" hidden>
   <div class="row">
-    <div id="bulb"></div>
+    <div id="bulb" class="bulb"></div>
     <div class="stat"><b id="state">OFF</b>LED0 (PA5)</div>
     <div class="stat"><b id="time">0.0 s</b>virtual time</div>
     <div class="stat"><b id="ticks">0</b>SysTick interrupts</div>
@@ -41,6 +45,25 @@
     <div class="stat"><b id="fn">–</b>CPU is running</div>
   </div>
   <p>UART0 output</p><pre id="out"></pre>
+</section>
+<section id="cmd" hidden>
+  <div class="row">
+    <div id="cbulb" class="bulb"></div>
+    <div class="stat"><b id="cstate">OFF</b>LED0 (PA5)</div>
+    <div class="stat"><b id="ctime">0.0 s</b>virtual time</div>
+    <div class="stat"><b id="irqs">0</b>UART0 interrupts</div>
+    <div class="stat"><b id="delay">–</b>from Enter to reply</div>
+  </div>
+  <form id="form">
+    <input id="line" maxlength="100" autocomplete="off" spellcheck="false"
+           aria-label="Command to send to UART0" placeholder="Type a command">
+    <button>Send</button>
+    <button type="button" data-send="led on">led on</button>
+    <button type="button" data-send="led off">led off</button>
+    <button type="button" data-send="status">status</button>
+    <button type="button" data-send="help">help</button>
+  </form>
+  <pre id="term" aria-label="UART0 conversation"></pre>
 </section>
 <svg id="plot" viewBox="0 0 940 170" role="img" aria-label="Timing diagram"></svg>
 <p id="note"></p>
@@ -65,6 +88,15 @@ source.onmessage = message => {
 source.onerror = () => { source.close(); $('status').textContent = 'Connection lost. Run lab.py live again.'; };
 
 function setup() {
+  if (latest.example === 'uart-command') {
+    $('cmd').hidden = false;
+    $('line').focus();  // autofocus does not work while the section is hidden.
+    $('plot').setAttribute('viewBox', '0 0 940 270');
+    $('title').textContent = 'UART command receiver: live from Renode';
+    $('note').textContent = "Your text is typed into UART0 one byte every 0.08 s, so you can watch each interrupt. "
+      + "Times are Renode's virtual time and are not cycle-accurate.";
+    return requestAnimationFrame(drawCommand);
+  }
   const isLed = latest.example === 'systick-led';
   $(isLed ? 'led' : 'uart').hidden = false;
   $('title').textContent = isLed ? 'SysTick LED: live from Renode' : 'UART Hello World: slow-motion replay';
@@ -74,25 +106,30 @@ function setup() {
   requestAnimationFrame(isLed ? drawLed : drawUart);
 }
 
+// Follow a 0/1 signal through the visible window.
+function levelPath(start, now, x, y) {
+  let level = 0, changes = 0, path = '';
+  for (const [us, kind, value] of events) {
+    const t = us / 1e6;
+    if (kind !== 'led' || value === level) continue;
+    if (t >= start) path = (path || `M${L} ${y(level)}`) + `H${x(t)}V${y(value)}`;
+    level = value; changes++;
+  }
+  return {level, changes, path: (path || `M${L} ${y(level)}`) + `H${x(now)}`};
+}
+
 function drawLed() {
   // Move smoothly between updates, but never run ahead of Renode by more than 0.1 s.
   const ahead = latest.done ? 0 : Math.min(performance.now() - received, 100);
   const now = latest.now / 1e6 + (latest.ticks ? ahead / 1e3 : 0);
   const span = 5, start = Math.max(0, now - span), x = t => L + (t - start) / span * (R - L);
-  let level = 0, changes = 0, path = '', y = v => v ? 30 : 100;
-  for (const [us, , value] of events) {
-    const t = us / 1e6;
-    if (value === level) continue;
-    if (t >= start) path = (path || `M${L} ${y(level)}`) + `H${x(t)}V${y(value)}`;
-    level = value; changes++;
-  }
-  path = (path || `M${L} ${y(level)}`) + `H${x(now)}`;
+  const y = v => v ? 30 : 100, {level, changes, path} = levelPath(start, now, x, y);
   let svg = text(L - 30, 70, 'LED0', 'end') + text(L - 10, 35, '1', 'end', 'm') + text(L - 10, 105, '0', 'end', 'm');
   for (let t = Math.ceil(start * 2) / 2; t <= start + span + 1e-9; t += 0.5)
     svg += grid(x(t), 120) + (t % 1 ? '' : text(x(t), 140, `${t} s`, 'middle', 'm'));
   $('plot').innerHTML = svg + `<path d="${path}" fill="none" stroke="var(--line)" stroke-width="2"/>`
     + `<circle cx="${x(now)}" cy="${y(level)}" r="5" fill="var(--line)"/>`;
-  $('bulb').className = level ? 'on' : '';
+  $('bulb').className = level ? 'bulb on' : 'bulb';
   $('state').textContent = level ? 'ON' : 'OFF';
   $('time').textContent = now.toFixed(1) + ' s';
   $('ticks').textContent = latest.ticks.toLocaleString('en');
@@ -100,6 +137,86 @@ function drawLed() {
   $('status').textContent = latest.done ? 'Run finished' : latest.ticks ? 'Running' : 'Starting Renode…';
   if (!latest.done) requestAnimationFrame(drawLed);
 }
+
+const CHARS = {13: 'CR', 10: 'LF', 32: '␣'};
+let drawnEvents = -1, shown = 0;
+
+// Everything that depends only on the events, not on the time.
+function updateConversation() {
+  let term = '', side = 'out', enter = null, delay = null;
+  for (const [t, kind, value] of events) {
+    if (kind === 'in') {
+      if (side === 'out') term += '> ';
+      side = value === 13 ? 'out' : 'in';
+      if (value === 13) { term += '\n'; enter = t; } else term += String.fromCharCode(value);
+    } else if (kind === 'out') {
+      if (side === 'in') { term += '\n'; side = 'out'; }
+      if (enter !== null) { delay = t - enter; enter = null; }
+      if (value !== 13) term += String.fromCharCode(value);
+    }
+  }
+  $('term').textContent = term;
+  $('term').scrollTop = $('term').scrollHeight;
+  $('delay').textContent = delay === null ? '–' : delay.toFixed(2) + ' µs';
+  $('irqs').textContent = events.filter(e => e[1] === 'irq').length;
+  drawnEvents = events.length;
+}
+
+function drawCommand() {
+  // Move smoothly between clock updates, but never run far ahead of Renode, or backwards.
+  const ahead = latest.done || !latest.now ? 0 : Math.min(performance.now() - received, 100);
+  const now = shown = Math.max(shown, latest.now / 1e6 + ahead / 1e3);
+  const span = 5, start = Math.max(0, now - span), x = t => L + (t - start) / span * (R - L);
+  if (drawnEvents !== events.length) updateConversation();
+  let svg = text(L - 12, 32, 'UART0 in', 'end') + text(L - 12, 82, 'UART0 IRQ', 'end')
+    + text(L - 12, 132, 'UART0 out', 'end') + text(L - 30, 192, 'LED0', 'end')
+    + text(L - 10, 175, '1', 'end', 'm') + text(L - 10, 215, '0', 'end', 'm');
+  for (let t = Math.ceil(start * 2) / 2; t <= start + span + 1e-9; t += 0.5)
+    svg += grid(x(t), 225) + (t % 1 ? '' : text(x(t), 245, `${t} s`, 'middle', 'm'));
+  let reply = null;
+  const replies = [];
+  for (const [us, kind, value] of events) {
+    const t = us / 1e6;
+    if (t < start) continue;
+    if (kind === 'in') svg += text(x(t), 32, CHARS[value] ?? String.fromCharCode(value));
+    if (kind === 'irq') svg += `<path d="M${x(t)} 62V92" stroke="var(--line)" stroke-width="2"/>`;
+    if (kind === 'out') {  // A reply takes microseconds, so it is one mark at this scale.
+      if (!reply || t - reply.t > 0.001) replies.push(reply = {t, s: ''});
+      if (value > 31) reply.s += String.fromCharCode(value);
+    }
+  }
+  for (const {t, s} of replies) {
+    const label = s.length > 11 ? s.slice(0, 8) + '…' : s, fits = x(t) - 6 - 7 * label.length > L;
+    svg += `<path d="M${x(t)} 112V142" stroke="var(--line)" stroke-width="2"/>`
+      + text(x(t) + (fits ? -6 : 6), 132, label, fits ? 'end' : 'start');
+  }
+  const y = v => v ? 170 : 210, {level, path} = levelPath(start, now, x, y);
+  $('plot').innerHTML = svg + `<path d="${path}" fill="none" stroke="var(--line)" stroke-width="2"/>`
+    + `<circle cx="${x(now)}" cy="${y(level)}" r="5" fill="var(--line)"/>`;
+  $('cbulb').className = level ? 'bulb on' : 'bulb';
+  $('cstate').textContent = level ? 'ON' : 'OFF';
+  $('ctime').textContent = now.toFixed(1) + ' s';
+  $('status').textContent = latest.done ? 'Run finished' : latest.now ? 'Running' : 'Starting Renode…';
+  if (latest.done) document.querySelectorAll('#form input, #form button').forEach(e => e.disabled = true);
+  else requestAnimationFrame(drawCommand);
+}
+
+async function send(line) {
+  let ok = false;
+  try {
+    ok = (await fetch('/input', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                 body: JSON.stringify(line)})).ok;
+  } catch { /* Reported below. */ }
+  $('note').textContent = ok ? `Typing "${line}"` :
+    'Not sent. Use plain English letters, digits and symbols, and wait for earlier commands to finish.';
+  return ok;
+}
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  const line = $('line').value;
+  if (line && await send(line)) $('line').value = '';
+};
+document.querySelectorAll('[data-send]').forEach(button => button.onclick = () => send(button.dataset.send));
 
 function drawUart() {
   if (!latest.done) { $('status').textContent = 'Recording…'; return requestAnimationFrame(drawUart); }
@@ -116,14 +233,14 @@ function drawUart() {
     return `<rect x="${x(from)}" y="${y}" width="${width}" height="28" rx="3" fill="var(--fill)" stroke="var(--line)"/>`
       + (full >= 5 * label.length && width >= full * 0.6 ? text(x(from) + full / 2, y + 19, label) : '');
   };
-  const names = {Reset_Handler: 'Reset', wfi: 'sleep'}, chars = {13: 'CR', 10: 'LF', 32: '␣'};
+  const names = {Reset_Handler: 'Reset', wfi: 'sleep'};
   let running = '–', output = '';
   calls.forEach(([t, , name], i) => {
     svg += box(t, calls[i + 1]?.[0] ?? end, 19, names[name] ?? name);
     if (t <= now) running = names[name] ?? name;
   });
   bytes.forEach(([t, , value], i) => {
-    svg += box(t, bytes[i + 1]?.[0] ?? sleep, 79, chars[value] ?? String.fromCharCode(value));
+    svg += box(t, bytes[i + 1]?.[0] ?? sleep, 79, CHARS[value] ?? String.fromCharCode(value));
     if (t <= now) output += String.fromCharCode(value);
   });
   $('plot').innerHTML = svg + `<path d="M${x(now)} 8V120" stroke="var(--ink)" stroke-width="1.5"/>`;

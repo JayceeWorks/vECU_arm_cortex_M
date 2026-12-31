@@ -25,16 +25,24 @@ DDI 0183. The firmware uses these registers:
 
 | Offset | Register | Access | Reset | Use |
 |---|---|---|---|---|
-| `0x000` | UARTDR | RW | - | Transmit data |
-| `0x018` | UARTFR | RO | `0x090` | Bit 5 TXFF: transmit FIFO full |
+| `0x000` | UARTDR | RW | - | Transmit and receive data; bits 11:8 are receive errors |
+| `0x018` | UARTFR | RO | `0x090` | Bit 5 TXFF: transmit FIFO full; bit 4 RXFE: receive FIFO empty |
 | `0x024` | UARTIBRD | RW | `0` | Integer baud divisor |
 | `0x028` | UARTFBRD | RW | `0` | Fractional baud divisor |
-| `0x02C` | UARTLCR_H | RW | `0` | 8-bit words, FIFO enable |
-| `0x030` | UARTCR | RW | `0x300` | UART and transmitter enable |
-| `0x038` | UARTIMSC | RW | `0` | Interrupt mask |
+| `0x02C` | UARTLCR_H | RW | `0` | 8-bit words, FIFO enable (off in the command demo) |
+| `0x030` | UARTCR | RW | `0x300` | UART, transmitter and receiver enable |
+| `0x038` | UARTIMSC | RW | `0` | Interrupt mask; bit 4 RXIM: receive interrupt |
 | `0x044` | UARTICR | WO | - | Interrupt clear |
 
 At 80 MHz and 115200 baud the divisors are 43 and 26.
+
+### Receive interrupt
+
+UART0 raises NVIC interrupt 0 (exception 16). With the FIFOs off, every received
+byte raises it, and reading UARTDR until RXFE is set clears it. With the FIFOs on,
+the interrupt waits for a fill level, and the PL011 relies on its receive timeout
+to report the last few bytes. The Renode model has no receive timeout, so
+firmware for this board must receive with the FIFOs off.
 
 ## GPIOA registers used
 
@@ -65,8 +73,10 @@ clocked at 80 MHz. The LED demo reloads it with 79999 for a 1 ms interrupt.
 - The PL011 model never reports a full transmit FIFO and does not require the
   transmitter to be enabled. A passing run does not prove that handling, or
   baud-rate accuracy.
+- The PL011 model never reports a receive overrun: it accepts more bytes than the
+  hardware could hold. Overrun, parity, framing and break errors are not tested.
+- The PL011 model has no receive timeout (checked: 1 byte, FIFO on, 10 ms).
 - Renode is not cycle-accurate.
 - Interrupt periods are checked in Renode's virtual time, not real time.
 - LED0 is a logic state only: no electrical behaviour is modelled.
-- GPIO input, UART interrupts, UART receive, FPU instructions and GDB debugging
-  have not been tested on this board.
+- GPIO input, FPU instructions and GDB debugging have not been tested on this board.
